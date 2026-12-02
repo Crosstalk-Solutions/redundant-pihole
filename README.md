@@ -145,7 +145,7 @@ API settings. Set those on each box. (The script already sets the same password 
 
 Pi-hole's DHCP server settings sync too. If you turn on Pi-hole's DHCP server on the primary, the
 secondary turns its DHCP server on as well, and two DHCP servers on one network hand out
-conflicting leases. Leave DHCP to your router, or turn off DHCP settings sync first.
+conflicting leases. Leave DHCP to your router.
 
 ## If your network blocks outbound DNS
 
