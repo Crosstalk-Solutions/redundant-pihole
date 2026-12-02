@@ -19,6 +19,9 @@ blocklists from
 [firebog.net](https://firebog.net) (see [Blocklists](#blocklists)). With `--vip`, both boxes also get
 keepalived, so clients only need one DNS address that moves to whichever box is healthy.
 
+New to this? [AI-PROMPT.md](AI-PROMPT.md) is a prompt you can paste into ChatGPT, Claude or
+another AI assistant, so it can walk you through the whole setup step by step.
+
 ## Compatible operating systems
 
 Start from a fresh install with no desktop, SSH access, and a user that can run `sudo`.
