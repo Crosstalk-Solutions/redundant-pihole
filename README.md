@@ -14,7 +14,8 @@ Each box gets:
   services are running, and, on the secondary, a reminder not to make changes there.
 
 The primary also gets [nebula-sync](https://github.com/lovelaze/nebula-sync), which copies the
-primary's full configuration to the secondary every night, and extra blocklists from
+primary's configuration to the secondary every night (see [What syncs](#what-syncs)), and extra
+blocklists from
 [firebog.net](https://firebog.net) (see [Blocklists](#blocklists)). With `--vip`, both boxes also get
 keepalived, so clients only need one DNS address that moves to whichever box is healthy.
 
@@ -132,6 +133,19 @@ Running the script again never adds a list twice. It also never removes lists, s
 
 Make all changes on the primary. The secondary is overwritten on every sync. Updates do not sync,
 so run `sudo pihole -up` on each box, one at a time.
+
+## What syncs
+
+nebula-sync runs a full sync: blocklists, allow and deny lists, groups, clients, local DNS
+records, DHCP leases, and the DNS, DHCP, NTP and resolver settings (including `--local-domain`
+forwarding) all go from the primary to the secondary.
+
+It never copies the web interface settings: the theme, the admin password, the web ports and the
+API settings. Set those on each box. (The script already sets the same password on both.)
+
+Pi-hole's DHCP server settings sync too. If you turn on Pi-hole's DHCP server on the primary, the
+secondary turns its DHCP server on as well, and two DHCP servers on one network hand out
+conflicting leases. Leave DHCP to your router, or turn off DHCP settings sync first.
 
 ## If your network blocks outbound DNS
 
