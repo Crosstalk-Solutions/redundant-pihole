@@ -54,9 +54,9 @@ on a Proxmox host or NAS, or an old PC or thin client.
 
 ## Usage
 
-Give each box its final IP address (a DHCP reservation on your router is easiest; in UniFi it's
-"Fixed IP Address" in the client's settings) and reboot it before running the script. The primary writes its own address into the
-sync config, and `--vip` writes it into keepalived.
+Give each box its final IP address and reboot it before running the script. A DHCP reservation on
+your router is easiest: in UniFi, open the client's settings and use "Fixed IP Address". The
+primary writes its own address into the sync config, and `--vip` writes it into keepalived.
 
 Build the secondary first, so the primary's first sync has somewhere to go.
 

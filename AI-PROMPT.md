@@ -59,7 +59,7 @@ Then propose a plan in a few lines and wait for my OK. Rules for the plan:
   also works, but use a VM if I want the --vip option.
 - IP addresses: I don't need to plan them. Let each box get an address from my router
   automatically, then help me find it (on the box: `hostname -I`) and reserve it in my
-  router's DHCP settings (a "DHCP reservation", called "Fixed IP" in UniFi) so it never
+  router's DHCP settings (a "DHCP reservation", "Fixed IP Address" in UniFi) so it never
   changes. If the reserved address differs from the one the box has now, reboot the box.
 - Before running the script, confirm the OS on each box with `cat /etc/os-release`.
 
