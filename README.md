@@ -57,14 +57,28 @@ sudo bash redundant-pihole.sh --role primary --peer 192.168.1.3
 ```
 
 The script asks for the admin password. Both boxes must use the same one. To run without prompts,
-set `PIHOLE_PASSWORD` in the environment and add `-y`.
+set `PIHOLE_PASSWORD` in the environment and add `-y`. If you leave out `--role` or `--peer`, the
+script asks for those too.
+
+### Only one box?
+
+`--role standalone` builds a single Pi-hole with Unbound and the firebog.net blocklists, and no
+sync:
+
+```
+sudo bash redundant-pihole.sh --role standalone
+```
+
+With one Pi-hole, DNS stops whenever that box is down. To add a second box later, run the script
+again on the first one with `--role primary --peer NEW_IP`, then build the new box with
+`--role secondary`.
 
 Common options:
 
 | Option | What it does |
 |---|---|
 | `--vip 192.168.1.4` | Floats a virtual IP between the pair with keepalived. Use the same value on both boxes. |
-| `--local-domain lan --router 192.168.1.1` | Sends lookups for local hostnames to your router, so device names still resolve. |
+| `--local-domain localdomain --router 192.168.1.1` | Sends lookups for local hostnames to your router, so device names resolve and show up in Pi-hole's dashboard. See [Local device names](#local-device-names). |
 | `--static 192.168.1.2/24 --gateway 192.168.1.1` | Sets a static IP with NetworkManager. A DHCP reservation on your router is simpler. |
 | `--sync-schedule "30 3 * * *"` | Sets when the primary pushes to the secondary. |
 | `--firebog 2`, `--firebog allgreen`, `--no-firebog` | Changes how many firebog.net blocklists the primary adds. See below. |
@@ -80,13 +94,28 @@ if an app password is set.
 After both boxes are built, set your router's DHCP to hand out both Pi-hole IPs as DNS servers,
 or only the virtual IP if you used `--vip`.
 
+## Local device names
+
+Unbound resolves names from the internet, so on its own it can't resolve names on your LAN such as
+`nas.localdomain`, and Pi-hole's dashboard shows clients as IP addresses. `--local-domain` and
+`--router` fix that by sending lookups for your local domain, and reverse lookups for your
+subnet, to your router.
+
+At the end of each run, the script shows the local domain your router hands out over DHCP and the
+exact flags to add. To check it yourself on a Windows PC, run `ipconfig /all` and look for
+**Connection-specific DNS Suffix**. On macOS or Linux, look at the `search` line in
+`/etc/resolv.conf`. Common defaults are `localdomain` (UniFi, OPNsense), `lan` (OpenWrt) and
+`home.arpa` (pfSense). Don't use `local`, which is reserved for mDNS.
+
+You can add these flags later. Run the script again on both boxes with them.
+
 ## Blocklists
 
 Pi-hole starts with one blocklist. [firebog.net](https://firebog.net) keeps a curated collection
 in five categories (Suspicious, Advertising, Tracking & Telemetry, Malicious, Other) and marks the
-lists least likely to block sites you actually use in green. On the primary, the script adds the
-top 3 green lists from each category, then updates gravity. nebula-sync copies them to the
-secondary.
+lists least likely to block sites you actually use in green. On the primary (or a standalone box),
+the script adds the top 3 green lists from each category, then updates gravity. nebula-sync copies
+them to the secondary.
 
 | Option | Lists added (as of November 2026) |
 |---|---|

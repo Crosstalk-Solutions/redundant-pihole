@@ -9,6 +9,8 @@
 # Run it once on each box:
 #   secondary:  sudo bash redundant-pihole.sh --role secondary --peer <PRIMARY_IP>
 #   primary:    sudo bash redundant-pihole.sh --role primary   --peer <SECONDARY_IP>
+# Or build a single Pi-hole with no partner:
+#   standalone: sudo bash redundant-pihole.sh --role standalone
 #
 # Build the secondary first so the primary's first sync succeeds right away.
 # Either order works; the sync service just retries until the secondary exists.
@@ -18,6 +20,8 @@
 #   - Pi-hole v6, using only Unbound upstream, listening on all interfaces,
 #     with Pi-hole's own DNSSEC off (Unbound already validates)
 #   - The shared admin password, verified against the Pi-hole API
+# Primary and standalone:
+#   - Extra blocklists from firebog.net
 # Primary only:
 #   - nebula-sync, which pushes the primary's full config to the secondary on a
 #     schedule (one direction: make all changes on the primary)
@@ -31,7 +35,7 @@
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin
 
-SCRIPT_VERSION="1.1.2"
+SCRIPT_VERSION="1.2.0"
 LOG=/var/log/redundant-pihole.log
 
 # ---- defaults (every one can be set by flag or environment variable) -------
@@ -55,10 +59,16 @@ NONINTERACTIVE="${NONINTERACTIVE:-0}"
 usage() {
   cat <<'EOF'
 Usage: sudo bash redundant-pihole.sh --role primary|secondary --peer IP [options]
+       sudo bash redundant-pihole.sh --role standalone [options]
 
-Required:
-  --role primary|secondary   Which box this is. Make all changes on the primary.
-  --peer IP                  IP address of the OTHER Pi-hole.
+Required (you will be asked if you leave them out):
+  --role primary|secondary|standalone
+                             Which box this is. Make all changes on the primary.
+                             standalone builds a single Pi-hole with no partner.
+                             To add a partner later, run this again on it with
+                             --role primary and build the secondary.
+  --peer IP                  IP address of the OTHER Pi-hole. Not used with
+                             standalone.
 
 Password (both boxes must use the same one):
   --password PW              Admin password. Safer: set PIHOLE_PASSWORD in the
@@ -78,17 +88,19 @@ Optional:
                              option and is what I recommend.
   --local-domain NAME --router IP
                              Forward lookups for your LAN's domain (for example
-                             "lan" or "home") and reverse lookups to your router,
-                             so local hostnames resolve.
+                             "localdomain" or "lan") and reverse lookups to your
+                             router, so local hostnames resolve. The summary at
+                             the end shows the domain your network hands out.
   --sync-schedule "CRON"     When the primary pushes to the secondary
                              (default "30 3 * * *", nightly at 3:30 AM).
   --timezone TZ              Timezone for the sync schedule (default: system).
   --nebula-version vX.Y.Z    Pin a nebula-sync release (default: latest).
   --no-sync                  On the primary, skip installing nebula-sync.
-  --firebog N|allgreen       On the primary, add the top N green (least likely
-                             to break sites) blocklists from each firebog.net
-                             category, or every green list with "allgreen".
-                             Default 3. The secondary gets them through sync.
+  --firebog N|allgreen       On the primary or a standalone box, add the top N
+                             green (least likely to break sites) blocklists
+                             from each firebog.net category, or every green
+                             list with "allgreen". Default 3. The secondary
+                             gets them through sync.
   --no-firebog               Keep only Pi-hole's default blocklist.
   -y, --yes                 Never prompt. Fail if a required value is missing.
   -h, --help                 Show this help.
@@ -198,6 +210,29 @@ SELF_CIDR=$(ip -4 -o addr show dev "$IFACE" scope global | awk '{print $4}' | he
 [[ -n $SELF_CIDR ]] || die "Interface $IFACE has no IPv4 address."
 SELF_IP=${SELF_CIDR%/*}
 ok "Interface: $IFACE ($SELF_CIDR)"
+GW_IP=$(ip -4 route show default dev "$IFACE" 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')
+# An address from DHCP is marked "dynamic". It needs a reservation on the router,
+# or the Pi-hole's address can change and clients lose DNS.
+ip -4 -o addr show dev "$IFACE" scope global | grep -q ' dynamic ' && ADDR_DHCP=1 || ADDR_DHCP=0
+
+# The local domain the router hands out over DHCP (the "search" domain), used
+# only to suggest --local-domain in the summary. "local" belongs to mDNS and is
+# never a forwarding target.
+detect_domain() {
+  local d=""
+  if command -v nmcli >/dev/null; then
+    d=$(nmcli -g IP4.DOMAIN device show "$IFACE" 2>/dev/null | head -1 || true)
+  fi
+  if [[ -z $d ]] && command -v resolvectl >/dev/null; then
+    d=$(resolvectl domain "$IFACE" 2>/dev/null | awk -F': *' '{print $2}' | awk '{print $1}' || true)
+  fi
+  if [[ -z $d ]]; then
+    d=$(awk '$1 == "search" || $1 == "domain" {print $2; exit}' /etc/resolv.conf 2>/dev/null || true)
+  fi
+  d=${d%% *}; d=${d%.}; d=${d,,}
+  [[ $d =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && $d != local ]] && printf '%s' "$d"
+}
+DHCP_DOMAIN=$(detect_domain || true)
 
 # Something other than Pi-hole already serving DNS on port 53 would block FTL.
 # Unbound is allowed: a run that stopped early leaves it on its default port 53,
@@ -212,12 +247,18 @@ fi
 # ============================================================================
 step "Settings"
 # ============================================================================
-ask ROLE "Is this box the primary or the secondary? (primary/secondary)"
+ask ROLE "Is this box the primary, the secondary, or a single standalone Pi-hole? (primary/secondary/standalone)"
 ROLE=${ROLE,,}
-[[ $ROLE == primary || $ROLE == secondary ]] || die "--role must be primary or secondary."
-ask PEER_IP "IP address of the other Pi-hole ($( [[ $ROLE == primary ]] && echo secondary || echo primary ))"
-is_ipv4 "$PEER_IP" || die "Peer IP is not a valid IPv4 address: $PEER_IP"
-[[ $PEER_IP != "$SELF_IP" ]] || die "--peer is this box's own IP. It needs the OTHER Pi-hole's IP."
+[[ $ROLE == primary || $ROLE == secondary || $ROLE == standalone ]] \
+  || die "--role must be primary, secondary or standalone."
+if [[ $ROLE == standalone ]]; then
+  if [[ -n $PEER_IP ]]; then warn "Ignoring --peer $PEER_IP: a standalone Pi-hole has no partner."; PEER_IP=""; fi
+  [[ -z $VIP ]] || die "--vip needs two Pi-holes. Drop --vip, or build a pair with --role primary and --role secondary."
+else
+  ask PEER_IP "IP address of the other Pi-hole ($( [[ $ROLE == primary ]] && echo secondary || echo primary ))"
+  is_ipv4 "$PEER_IP" || die "Peer IP is not a valid IPv4 address: $PEER_IP"
+  [[ $PEER_IP != "$SELF_IP" ]] || die "--peer is this box's own IP. It needs the OTHER Pi-hole's IP."
+fi
 
 if [[ -z $PIHOLE_PASSWORD ]]; then
   if [[ $NONINTERACTIVE == 1 ]] || ! has_tty; then
@@ -250,12 +291,17 @@ if [[ -n $STATIC_CIDR ]]; then
 fi
 if [[ -n $LOCAL_DOMAIN || -n $ROUTER_IP ]]; then
   [[ -n $LOCAL_DOMAIN ]] && is_ipv4 "$ROUTER_IP" || die "--local-domain and --router go together."
+  LOCAL_DOMAIN=${LOCAL_DOMAIN,,}; LOCAL_DOMAIN=${LOCAL_DOMAIN%.}
+  [[ $LOCAL_DOMAIN != local ]] || die "Don't use \"local\" as --local-domain. It's reserved for mDNS (Bonjour). Use the domain your router hands out, such as localdomain or lan."
+  if [[ -n $DHCP_DOMAIN && $DHCP_DOMAIN != "$LOCAL_DOMAIN" ]]; then
+    warn "--local-domain is $LOCAL_DOMAIN, but your router hands out $DHCP_DOMAIN. Local names only resolve if these match."
+  fi
 fi
 FIREBOG=${FIREBOG,,}
 [[ $FIREBOG == allgreen || $FIREBOG =~ ^[0-9]+$ ]] || die "--firebog must be a number or allgreen."
 [[ -n $SYNC_TZ ]] || SYNC_TZ=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || echo UTC)
 
-ok "Role: $ROLE   This box: $SELF_IP   Peer: $PEER_IP${VIP:+   VIP: $VIP}"
+ok "Role: $ROLE   This box: $SELF_IP${PEER_IP:+   Peer: $PEER_IP}${VIP:+   VIP: $VIP}"
 
 # ============================================================================
 step "Updating the OS and installing packages"
@@ -402,6 +448,12 @@ if [[ -n $LOCAL_DOMAIN ]]; then
   SUBNET=$(network_of "$SELF_CIDR")
   ftl_set dns.domain.name "$LOCAL_DOMAIN"
   ftl_set dns.revServers "[\"true,$SUBNET,$ROUTER_IP,$LOCAL_DOMAIN\"]"
+  # Conditional forwarding only helps if the router itself answers DNS.
+  if dig +time=3 +tries=1 -x "$ROUTER_IP" @"$ROUTER_IP" 2>/dev/null | grep -q 'status: '; then
+    ok "Your router at $ROUTER_IP answers DNS, so local names go there"
+  else
+    warn "Your router at $ROUTER_IP did not answer a DNS query. Local names will not resolve until it does. Check --router."
+  fi
 fi
 
 # ============================================================================
@@ -460,14 +512,15 @@ done
 [[ -n ${ans:-} ]] && ok "Pi-hole resolves pi-hole.net -> $ans" || warn "Pi-hole is not resolving yet. Check: pihole status"
 
 # ============================================================================
-if [[ $ROLE == primary && $FIREBOG != 0 ]]; then
+if [[ $ROLE != secondary && $FIREBOG != 0 ]]; then
 step "Adding firebog.net blocklists"
 # ============================================================================
   # firebog.net publishes its lists as CSV for scripts, generated from its front
   # page: category,ticktype,source repo,description,list URL. "tick" marks the
   # green lists, the ones least likely to block sites people actually use.
   # The copy below is used only if firebog.net can't be reached (green lists as
-  # of 2026-11-19). Lists only go on the primary; nebula-sync copies them over.
+  # of 2026-11-19). Lists only go on the primary (or a standalone box); on a
+  # pair, nebula-sync copies them to the secondary.
   FIREBOG_FALLBACK=$(cat <<'CSV'
 "suspicious","tick","https://github.com/PolishFiltersTeam/KADhosts","PolishFiltersTeam KADhosts","https://raw.githubusercontent.com/PolishFiltersTeam/KADhosts/master/KADhosts.txt"
 "suspicious","tick","https://github.com/FadeMind/hosts.extras/","Fademind's Spammers","https://raw.githubusercontent.com/FadeMind/hosts.extras/master/add.Spam/hosts"
@@ -615,6 +668,19 @@ UNIT
   fi
 fi
 
+# A box that used to be a primary (now a secondary or standalone, or run with
+# --no-sync) must stop pushing its config to its old partner.
+if [[ ! ( $ROLE == primary && $SKIP_SYNC != 1 ) ]] && systemctl list-unit-files nebula-sync.service 2>/dev/null | grep -q nebula-sync; then
+  systemctl disable --now nebula-sync >/dev/null 2>&1 || true
+  ok "Stopped the nebula-sync service left from an earlier run (this box no longer pushes to a partner)"
+fi
+# Same for a virtual IP from an earlier run with --vip.
+if [[ -z $VIP ]] && grep -qs 'Managed by redundant-pihole.sh' /etc/keepalived/keepalived.conf \
+   && systemctl is-enabled --quiet keepalived 2>/dev/null; then
+  systemctl disable --now keepalived >/dev/null 2>&1 || true
+  ok "Stopped keepalived from an earlier --vip run (no --vip this time)"
+fi
+
 # ============================================================================
 if [[ -n $VIP ]]; then
 step "Configuring keepalived (virtual IP $VIP)"
@@ -687,7 +753,7 @@ step "Static IP $STATIC_CIDR"
 #!/bin/bash
 sleep 4
 nmcli con mod "$CON" ipv4.method manual ipv4.addresses "$STATIC_CIDR" ipv4.gateway "$GATEWAY" \
-  ipv4.dns "127.0.0.1 $PEER_IP $GATEWAY" ipv4.dns-options "timeout:2 attempts:1" ipv4.ignore-auto-dns yes
+  ipv4.dns "127.0.0.1${PEER_IP:+ $PEER_IP} $GATEWAY" ipv4.dns-options "timeout:2 attempts:1" ipv4.ignore-auto-dns yes
 nmcli con up "$CON"
 EOF
     chmod 700 /usr/local/sbin/redundant-pihole-static.sh
@@ -730,7 +796,7 @@ if [ "$ROLE" = primary ]; then OTHER=secondary; else OTHER=primary; fi
 
 echo
 echo "  ${B}=== Pi-hole ${ROLE_UC} === ${IP}${N}"
-echo "  Partner:  $PEER_IP ($OTHER)"
+[ "$ROLE" = standalone ] || echo "  Partner:  $PEER_IP ($OTHER)"
 echo "  Admin:    http://$IP/admin"
 SERVICES="$(svc pihole-FTL)$(svc unbound)"
 [ "$SYNC" = 1 ] && SERVICES="$SERVICES$(svc nebula-sync)"
@@ -744,7 +810,12 @@ if [ -n "$VIP" ]; then
   fi
 fi
 echo
-if [ "$ROLE" = primary ]; then
+if [ "$ROLE" = standalone ]; then
+  echo "  Single Pi-hole with no partner. Make changes in the admin page above."
+  echo "  Update with 'sudo pihole -up'."
+  echo
+  exit 0
+elif [ "$ROLE" = primary ]; then
   echo "  Make all Pi-hole changes on this box. nebula-sync copies them to $PEER_IP."
 else
   echo "  ${Y}DON'T MAKE CHANGES HERE.${N} The primary overwrites this box on every sync."
@@ -774,11 +845,35 @@ if [[ $ROLE == secondary ]]; then
   echo "  ${B}Note:${N}       Don't make changes here. The primary ($PEER_IP) overwrites this box on each sync."
 fi
 echo
-if [[ -n $VIP ]]; then
+if [[ $ROLE == standalone ]]; then
+  echo "  ${B}Next:${N} in your router's DHCP settings, hand out $FINAL_IP as the DNS server."
+  echo "        With one Pi-hole, DNS stops if this box goes down. To add a second one later,"
+  echo "        run this again here with --role primary --peer <NEW_IP>, then build the new"
+  echo "        box with --role secondary --peer $FINAL_IP."
+elif [[ -n $VIP ]]; then
   echo "  ${B}Next:${N} in your router's DHCP settings, hand out $VIP as the only DNS server."
 else
   echo "  ${B}Next:${N} in your router's DHCP settings, hand out both Pi-holes as DNS servers:"
   echo "        $( [[ $ROLE == primary ]] && echo "$SELF_IP and $PEER_IP" || echo "$PEER_IP and $SELF_IP" )"
+fi
+if [[ $ADDR_DHCP == 1 && -z $STATIC_CIDR ]]; then
+  echo
+  echo "  ${B}IP address:${N} $SELF_IP came from DHCP. If you haven't already, reserve it for this"
+  echo "        box on your router (a DHCP reservation, or \"fixed IP\" in UniFi) so it never changes."
+fi
+if [[ -z $LOCAL_DOMAIN ]]; then
+  echo
+  router=${GW_IP:-<ROUTER_IP>}
+  if [[ -n $DHCP_DOMAIN ]]; then
+    echo "  ${B}Local names:${N} your router hands out the local domain \"$DHCP_DOMAIN\". To have device"
+    echo "        names like laptop.$DHCP_DOMAIN resolve and show up in Pi-hole's dashboard, run this"
+    echo "        again on $( [[ $ROLE == standalone ]] && echo "this box" || echo "both boxes" ) and add: --local-domain $DHCP_DOMAIN --router $router"
+  else
+    echo "  ${B}Local names:${N} your router doesn't hand out a local domain, so Pi-hole's dashboard"
+    echo "        shows IP addresses instead of device names. To fix that, set a domain name on your"
+    echo "        router's LAN (for example localdomain), then run this again with:"
+    echo "        --local-domain localdomain --router $router"
+  fi
 fi
 if (( ${#WARNINGS[@]} )); then
   echo; echo "  ${Y}Warnings:${N}"; for w in "${WARNINGS[@]}"; do echo "   - $w"; done
