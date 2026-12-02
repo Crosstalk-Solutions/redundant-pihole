@@ -1,4 +1,4 @@
-# Test image: bare Debian 13 with systemd as PID 1, roughly what a fresh VM looks like.
+# Test image: bare Ubuntu 24.04 with systemd as PID 1, roughly what a fresh VM looks like.
 FROM ubuntu:24.04
 ENV container=docker
 RUN apt-get update && apt-get install -y --no-install-recommends systemd systemd-sysv dbus \
