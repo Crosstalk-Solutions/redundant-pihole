@@ -35,7 +35,7 @@
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin
 
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.2.1"
 LOG=/var/log/redundant-pihole.log
 
 # ---- defaults (every one can be set by flag or environment variable) -------
@@ -487,14 +487,23 @@ wait_for_api() { # URL seconds
   done
   return 1
 }
+# FTL reloads pihole.toml by itself, and restarts itself for some of the
+# settings above (dns.listeningMode, for one). A "systemctl restart" that lands
+# during that internal restart is lost, and systemd then waits its full 60 s
+# stop timeout. So don't restart: wait for the new password to take, and only
+# restart if it never does.
 pw_ok=0
-for _ in 1 2; do
+pihole setpassword "$PIHOLE_PASSWORD" >/dev/null
+for _ in {1..15}; do
+  sleep 3
+  if api_login http://127.0.0.1 "$PIHOLE_PASSWORD"; then pw_ok=1; break; fi
+done
+if (( ! pw_ok )); then
   pihole setpassword "$PIHOLE_PASSWORD" >/dev/null
   systemctl restart pihole-FTL
   wait_for_api http://127.0.0.1 60 || die "The Pi-hole web server did not come up. Check: journalctl -u pihole-FTL"
-  if api_login http://127.0.0.1 "$PIHOLE_PASSWORD"; then pw_ok=1; break; fi
-  sleep 3
-done
+  if api_login http://127.0.0.1 "$PIHOLE_PASSWORD"; then pw_ok=1; fi
+fi
 if (( pw_ok )); then ok "Password set and verified against the Pi-hole API"
 else warn "The password did not verify. Run 'sudo pihole setpassword' and log in to check."; fi
 
@@ -878,6 +887,7 @@ fi
 if (( ${#WARNINGS[@]} )); then
   echo; echo "  ${Y}Warnings:${N}"; for w in "${WARNINGS[@]}"; do echo "   - $w"; done
 fi
+echo
 echo "  Full log: $LOG"
 if [[ ${STATIC_PENDING:-0} == 1 ]]; then
   echo
