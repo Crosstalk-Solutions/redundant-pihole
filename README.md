@@ -99,9 +99,9 @@ sync:
 sudo bash redundant-pihole.sh --role standalone
 ```
 
-With one Pi-hole, DNS stops whenever that box is down. To add a second box later, run the script
-again on the first one with `--role primary --peer NEW_IP`, then build the new box with
-`--role secondary`.
+With one Pi-hole, DNS stops whenever that box is down. To add a second box later, build the new
+box first with `--role secondary --peer FIRST_IP`, then run the script again on the first one with
+`--role primary --peer NEW_IP`. The primary's first sync then runs right away.
 
 ### Options
 

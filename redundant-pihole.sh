@@ -35,7 +35,7 @@
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/sbin:/usr/bin:/bin
 
-SCRIPT_VERSION="1.2.1"
+SCRIPT_VERSION="1.2.2"
 LOG=/var/log/redundant-pihole.log
 
 # ---- defaults (every one can be set by flag or environment variable) -------
@@ -65,8 +65,9 @@ Required (you will be asked if you leave them out):
   --role primary|secondary|standalone
                              Which box this is. Make all changes on the primary.
                              standalone builds a single Pi-hole with no partner.
-                             To add a partner later, run this again on it with
-                             --role primary and build the secondary.
+                             To add a partner later, build the new box with
+                             --role secondary, then run this again here with
+                             --role primary.
   --peer IP                  IP address of the OTHER Pi-hole. Not used with
                              standalone.
 
@@ -857,8 +858,8 @@ echo
 if [[ $ROLE == standalone ]]; then
   echo "  ${B}Next:${N} in your router's DHCP settings, hand out $FINAL_IP as the DNS server."
   echo "        With one Pi-hole, DNS stops if this box goes down. To add a second one later,"
-  echo "        run this again here with --role primary --peer <NEW_IP>, then build the new"
-  echo "        box with --role secondary --peer $FINAL_IP."
+  echo "        build the new box with --role secondary --peer $FINAL_IP, then run this again"
+  echo "        here with --role primary --peer <NEW_IP>."
 elif [[ -n $VIP ]]; then
   echo "  ${B}Next:${N} in your router's DHCP settings, hand out $VIP as the only DNS server."
 else
